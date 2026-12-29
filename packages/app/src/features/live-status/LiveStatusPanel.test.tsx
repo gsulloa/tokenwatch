@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { LiveStatusPanel } from "./LiveStatusPanel";
 
 // Mock Tauri APIs so the panel's hooks degrade to no-op in jsdom, mirroring
@@ -27,5 +28,24 @@ describe("LiveStatusPanel", () => {
     expect(
       screen.getByRole("heading", { name: /hoy por proyecto/i }),
     ).toBeInTheDocument();
+  });
+
+  it("shows the running agents section after the limits section", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "query_running_agents"
+        ? {
+            available: true,
+            running: 2,
+            projects: [{ project: "acme/app", running: 2 }],
+          }
+        : null,
+    );
+    render(<LiveStatusPanel />);
+    expect(await screen.findByText("2 agentes corriendo")).toBeInTheDocument();
+    expect(screen.getByText("acme/app")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Agentes corriendo" }),
+    ).toBeInTheDocument();
+    vi.mocked(invoke).mockResolvedValue(null);
   });
 });
