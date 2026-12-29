@@ -6,7 +6,7 @@ TBD - created by archiving change menubar-usage-badge. Update Purpose after arch
 ### Requirement: Etiqueta de uso en la barra de menú
 La aplicación SHALL poder mostrar el porcentaje de uso como **texto junto al
 icono del tray** en la barra de menú de macOS, usando `TrayIcon::set_title`. El
-texto MUST ser compacto (formato `"N%"`, sin decimales). El `TrayIcon` SHALL
+texto de la primera línea MUST ser compacto (formato `"N%"`, sin decimales); cuando hay agentes corriendo se añade una segunda línea (ver "Agentes corriendo bajo el porcentaje"). El `TrayIcon` SHALL
 conservarse en el estado de la app para poder actualizar el título después del
 arranque sin recrear el icono ni perder su posición. El modo `off` MUST dejar el
 ítem **solo con icono** (`set_title(None)`), que es el comportamiento por defecto.
@@ -108,3 +108,23 @@ Cuando el modo de la etiqueta es `session` y el snapshot de límites está dispo
 - **WHEN** el modo es `max`, no hay sesión y la semana está al 56 %
 - **THEN** la etiqueta muestra `56%` sin prefijo
 
+### Requirement: Agentes corriendo bajo el porcentaje
+Cuando el modo de la etiqueta no es `off` y hay al menos un agente de Claude Code corriendo (sesión con `status == "busy"` y proceso vivo), la etiqueta SHALL mostrar una **segunda línea** bajo el porcentaje con el conteo: `1 agente` o `N agentes`. En macOS la etiqueta de dos líneas SHALL renderse con título atribuido (fuente de sistema pequeña, dígitos monoespaciados, color de etiqueta del sistema); al volver a una línea, la fuente MUST restablecerse. Con cero agentes corriendo la etiqueta MUST mostrar solo el porcentaje, como antes. El modo `off` MUST seguir siendo solo icono, sin segunda línea. En plataformas sin título multilínea se SHALL mostrar una sola línea (p. ej. `45% · 8`).
+
+El conteo de agentes tiene su **propio sondeo local** cada 10 s sobre `~/.claude/sessions` (sin red ni SQLite) y recalcula la etiqueta solo cuando el conteo cambia; no depende de `limits-updated`.
+
+#### Scenario: Agentes corriendo
+- **WHEN** el modo es `session`, la sesión está al 45 % y hay 8 agentes corriendo
+- **THEN** la etiqueta muestra `45%` y debajo `8 agentes`
+
+#### Scenario: Un solo agente
+- **WHEN** hay exactamente un agente corriendo
+- **THEN** la segunda línea es `1 agente`
+
+#### Scenario: Ningún agente corriendo
+- **WHEN** no hay agentes corriendo
+- **THEN** la etiqueta muestra solo el porcentaje, en una línea y con la fuente habitual
+
+#### Scenario: Modo solo icono
+- **WHEN** el modo es `off` y hay agentes corriendo
+- **THEN** el ítem muestra únicamente el icono
