@@ -10,18 +10,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(
-    async (_name: string, cb: (e: { payload: AgentsSnapshot }) => void) => {
-      handler = cb;
-      return () => {};
-    },
-  ),
+  listen: vi.fn(async (_name: string, cb: (e: { payload: AgentsSnapshot }) => void) => {
+    handler = cb;
+    return () => {};
+  }),
 }));
 
-const snap = (running: number): AgentsSnapshot => ({
+const snap = (running: number, waiting = 0): AgentsSnapshot => ({
   available: true,
   running,
-  projects: running ? [{ project: "acme/app", running }] : [],
+  waiting,
+  projects: running > 0 || waiting > 0 ? [{ project: "acme/app", running, waiting }] : [],
 });
 
 describe("useRunningAgents", () => {
@@ -39,6 +38,15 @@ describe("useRunningAgents", () => {
     await waitFor(() => expect(handler).not.toBeNull());
     act(() => handler?.({ payload: snap(2) }));
     expect(result.current.data?.running).toBe(2);
+  });
+
+  it("follows waiting-only changes", async () => {
+    invokeMock.mockResolvedValue(snap(1, 0));
+    const { result } = renderHook(() => useRunningAgents());
+    await waitFor(() => expect(result.current.data?.running).toBe(1));
+    await waitFor(() => expect(handler).not.toBeNull());
+    act(() => handler?.({ payload: snap(1, 1) }));
+    expect(result.current.data?.waiting).toBe(1);
   });
 
   it("keeps data null when invoke fails", async () => {

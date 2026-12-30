@@ -20,14 +20,10 @@ describe("LiveStatusPanel", () => {
     // With invoke mocked to resolve null, useLimits never sets a snapshot,
     // so LimitsSection settles on its "Sin datos de límites" empty state
     // once the mocked async invoke() promise resolves.
-    expect(
-      await screen.findByText("Sin datos de límites"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Sin datos de límites")).toBeInTheDocument();
 
     // TodayByProjectList is always rendered too.
-    expect(
-      screen.getByRole("heading", { name: /hoy por proyecto/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /hoy por proyecto/i })).toBeInTheDocument();
   });
 
   it("shows the running agents section after the limits section", async () => {
@@ -36,16 +32,15 @@ describe("LiveStatusPanel", () => {
         ? {
             available: true,
             running: 2,
-            projects: [{ project: "acme/app", running: 2 }],
+            waiting: 0,
+            projects: [{ project: "acme/app", running: 2, waiting: 0 }],
           }
         : null,
     );
     render(<LiveStatusPanel />);
     expect(await screen.findByText("2 agentes corriendo")).toBeInTheDocument();
     expect(screen.getByText("acme/app")).toBeInTheDocument();
-    expect(
-      screen.getByRole("region", { name: "Agentes corriendo" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Agentes" })).toBeInTheDocument();
     vi.mocked(invoke).mockResolvedValue(null);
   });
 });
