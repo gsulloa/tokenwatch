@@ -9,7 +9,7 @@ La ventana del **dashboard** SHALL mostrar, además de su análisis histórico, 
 panel de estado en vivo con las mismas lecturas que ofrece el popover: los
 **medidores de límites** (sesión 5h, semana total y semanales por modelo cuando
 existan), los **presupuestos por grupo** (cuando haya grupos definidos) y el
-**consumo de hoy por proyecto**, además de la sección **Agentes** con los agentes corriendo por proyecto (justo después de los medidores de límites). El contenido y las reglas de presentación de
+**consumo de hoy por proyecto**, además de la sección **Agentes** con los agentes corriendo y esperando por proyecto (justo después de los medidores de límites). El contenido y las reglas de presentación de
 cada sección (porcentajes, referencias de reset, medidores con ticks, mensajes
 de "no disponible", orden de proyectos, total del día) SHALL ser idénticos a los
 del popover, reutilizando los mismos componentes de sección.
@@ -95,6 +95,6 @@ del dashboard SHALL forzar además un refresco de las lecturas en vivo.
 
 #### Scenario: Dashboard con agentes corriendo
 
-- **WHEN** hay agentes de Claude Code corriendo
-- **THEN** el dashboard muestra la sección "Agentes" con el resumen y los proyectos con su conteo, igual que el popover
+- **WHEN** hay agentes de Claude Code corriendo o esperando
+- **THEN** el dashboard muestra la sección "Agentes" con el resumen y los proyectos con sus conteos, igual que el popover
 

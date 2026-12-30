@@ -134,9 +134,10 @@ pub fn apply_badge(app: &AppHandle) {
         format_badge(mode, snapshot.as_ref())
     };
     // `off` stays icon-only: the agents line never shows without the badge.
-    let bottom = top
-        .as_ref()
-        .and_then(|_| agents_line(crate::agents::last_running(app)));
+    let bottom = top.as_ref().and_then(|_| {
+        let (running, waiting) = crate::agents::last_counts(app);
+        agents_line(running, waiting)
+    });
 
     // Clone the tray handle and release the mutex before touching AppKit, so a
     // slow/blocked tray update can never hold the TrayHandle lock.
@@ -159,7 +160,10 @@ pub fn apply_badge(app: &AppHandle) {
             // Other platforms have no multi-line tray title: one line.
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = tray.set_title(Some(format!("{top} \u{b7} {}", agents_count(&bottom))));
+                let _ = tray.set_title(Some(format!(
+                    "{top} \u{b7} {}",
+                    compact_agents_line(&bottom)
+                )));
             }
         }
         (top, _) => {
@@ -172,19 +176,28 @@ pub fn apply_badge(app: &AppHandle) {
     }
 }
 
-/// Second tray-title line: number of running agents. `None` when none run.
-pub fn agents_line(running: u32) -> Option<String> {
-    match running {
+/// Second tray-title line: running agents plus those waiting for input.
+/// `None` when neither exist.
+pub fn agents_line(running: u32, waiting: u32) -> Option<String> {
+    let running_part = match running {
         0 => None,
         1 => Some("1 agente".to_owned()),
         n => Some(format!("{n} agentes")),
+    };
+    let waiting_part = (waiting > 0).then(|| format!("{waiting} esperando"));
+    match (running_part, waiting_part) {
+        (None, None) => None,
+        (Some(r), None) => Some(r),
+        (None, Some(w)) => Some(w),
+        (Some(r), Some(w)) => Some(format!("{r} \u{b7} {w}")),
     }
 }
 
-/// Compact count for the single-line fallback (`"8 agentes"` -> `"8"`).
-#[cfg(not(target_os = "macos"))]
-fn agents_count(line: &str) -> &str {
-    line.split_whitespace().next().unwrap_or(line)
+/// Compact line for the single-line fallback (`"8 agentes"` -> `"8"`,
+/// `"3 agentes · 1 esperando"` -> `"3 · 1 esperando"`).
+#[cfg(any(test, not(target_os = "macos")))]
+fn compact_agents_line(line: &str) -> String {
+    line.replace(" agentes", "").replace(" agente", "")
 }
 
 /// Return the current badge mode as its string value.
@@ -349,9 +362,34 @@ mod tests {
 
     #[test]
     fn agents_line_zero_one_many() {
-        assert_eq!(agents_line(0), None);
-        assert_eq!(agents_line(1), Some("1 agente".to_owned()));
-        assert_eq!(agents_line(8), Some("8 agentes".to_owned()));
+        assert_eq!(agents_line(0, 0), None);
+        assert_eq!(agents_line(1, 0), Some("1 agente".to_owned()));
+        assert_eq!(agents_line(8, 0), Some("8 agentes".to_owned()));
+    }
+
+    #[test]
+    fn agents_line_with_waiting() {
+        assert_eq!(
+            agents_line(3, 1),
+            Some("3 agentes \u{b7} 1 esperando".to_owned())
+        );
+        assert_eq!(
+            agents_line(1, 2),
+            Some("1 agente \u{b7} 2 esperando".to_owned())
+        );
+        assert_eq!(agents_line(0, 1), Some("1 esperando".to_owned()));
+        assert_eq!(agents_line(0, 2), Some("2 esperando".to_owned()));
+    }
+
+    #[test]
+    fn compact_agents_line_keeps_waiting_label() {
+        assert_eq!(compact_agents_line("8 agentes"), "8");
+        assert_eq!(compact_agents_line("1 agente"), "1");
+        assert_eq!(
+            compact_agents_line("3 agentes \u{b7} 1 esperando"),
+            "3 \u{b7} 1 esperando"
+        );
+        assert_eq!(compact_agents_line("1 esperando"), "1 esperando");
     }
 
     #[test]
