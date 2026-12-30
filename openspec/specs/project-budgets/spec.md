@@ -57,11 +57,17 @@ El sistema SHALL representar a los proyectos con actividad en la ventana que no 
 ### Requirement: Participación de costo local y estimado de sesión ponderado por grupo
 El sistema SHALL calcular, por grupo (más "otros"), el costo local de la ventana `window_cost_usd` (suma del campo `cost` de los `usage_events` de sus proyectos dentro de la ventana) y su participación exacta `local_cost_share_pct = window_cost_usd / total_window_cost × 100`. El sistema MUST anclar la ventana a `[session.resets_at − 5h, now]` cuando el snapshot de límites cacheado tenga sesión, y MUST caer a `[now − 5h, now]` (rolling) cuando no la haya, reportando el `origin` (`session` o `rolling`). Cuando el costo total de la ventana sea 0, todas las participaciones MUST ser 0.
 
+El costo de la ventana MUST incluir los eventos de todos los orígenes, locales y remotos.
+
 Adicionalmente, cuando `origin = session` y el snapshot tenga `session.utilization`, el sistema SHALL calcular un **estimado de sesión ponderado** por grupo `session_weighted_pct = local_cost_share_pct × session.utilization / 100`, y MUST reportarlo como `null` en modo `rolling`. `local_cost_share_pct` MUST permanecer como cantidad exacta (sin multiplicar por `session.utilization`); la multiplicación vive **solo** en `session_weighted_pct` (estimado advisory, ver D20).
 
 #### Scenario: Participación por costo local
 - **WHEN** en la ventana el costo es Cliente A $5, Experimentos $12, otros $3 (total $20)
 - **THEN** `local_cost_share_pct` es Cliente A 25 %, Experimentos 60 %, otros 15 %, y `window_cost_usd` es $5, $12, $3
+
+#### Scenario: Uso remoto en las proporciones
+- **WHEN** en la ventana un grupo tiene $1 local y un proyecto remoto sin grupo tiene $3
+- **THEN** `local_cost_share_pct` es 25 % para el grupo y 75 % para "otros"
 
 #### Scenario: Estimado de sesión ponderado
 - **WHEN** un grupo tiene `local_cost_share_pct = 87 %` y la sesión está al 34 %
