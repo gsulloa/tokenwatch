@@ -6,13 +6,18 @@
 //!
 //! Incremental state is tracked in the `ingest_files` table so only new lines
 //! (appended since last run) are re-parsed on subsequent polls.
+//!
+//! Besides the local origin, every `<app-data>/sources/<host>/claude/**/*.jsonl`
+//! tree (filled by the external `remote-sync` scripts) is ingested with the
+//! same parser. Remote events carry their host in `source` and their
+//! `project_name` is labelled `"<project> \u{00b7} <host>"`.
 
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fs::File,
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
@@ -438,11 +443,21 @@ pub struct WorktreeIndex {
     /// basename(main root) -> main root, over Paseo mainRepoRoots ∪ Conductor roots; unique only
     known_roots: HashMap<String, String>,
     git_cache: RefCell<HashMap<String, Option<String>>>,
+    /// When set, never read `<worktree>/.git` from disk (remote paths).
+    skip_git: bool,
 }
 
 impl WorktreeIndex {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Empty index that also refuses to read `.git` files from the local disk.
+    pub fn without_git() -> Self {
+        Self {
+            skip_git: true,
+            ..Self::default()
+        }
     }
 
     pub fn new(paseo: PaseoIndex, conductor: ConductorIndex) -> Self {
@@ -474,6 +489,7 @@ impl WorktreeIndex {
             conductor,
             known_roots,
             git_cache: RefCell::new(HashMap::new()),
+            skip_git: false,
         }
     }
 
@@ -492,6 +508,9 @@ impl WorktreeIndex {
     }
 
     fn git_main_repo(&self, worktree_root: &str) -> Option<String> {
+        if self.skip_git {
+            return None;
+        }
         if let Some(cached) = self.git_cache.borrow().get(worktree_root) {
             return cached.clone();
         }
@@ -590,6 +609,22 @@ pub fn derive_project_name(cwd: Option<&str>, idx: &WorktreeIndex) -> String {
     derive_from_components(&components)
 }
 
+/// Source name of events read from the local `~/.claude/projects`.
+pub const LOCAL_SOURCE: &str = "local";
+
+/// Project name for an event of `source`. Local events use the full
+/// worktree-aware derivation; remote ones are derived from the `cwd` alone
+/// (never consulting local indexes or files) and labelled with the host.
+pub fn derive_source_project_name(source: &str, cwd: Option<&str>, idx: &WorktreeIndex) -> String {
+    if source == LOCAL_SOURCE {
+        return derive_project_name(cwd, idx);
+    }
+    format!(
+        "{} \u{00b7} {source}",
+        derive_project_name(cwd, &WorktreeIndex::without_git())
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Core ingest logic
 // ---------------------------------------------------------------------------
@@ -629,7 +664,79 @@ pub fn ingest(conn: &Connection) -> anyhow::Result<IngestSummary> {
         }
     };
     let idx = WorktreeIndex::load_default();
-    ingest_from(conn, &base, &idx)
+    let sources_dir = db::data_dir().map(|d| d.join("sources"));
+    ingest_all(conn, Some(&base), sources_dir.as_deref(), &idx)
+}
+
+/// A remote source name must be a safe single path segment and not `local`.
+fn is_valid_source_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    name != LOCAL_SOURCE && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// List `<sources_dir>/<host>/claude` directories, sorted by host.
+fn remote_sources(sources_dir: &Path) -> Vec<(String, PathBuf)> {
+    let entries = match std::fs::read_dir(sources_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot list remote sources dir; ignoring");
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !is_valid_source_name(&name) {
+            continue;
+        }
+        let claude = entry.path().join("claude");
+        if claude.is_dir() {
+            out.push((name, claude));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// Ingest the local origin first, then every remote origin under `sources_dir`.
+///
+/// A local error propagates; a remote one is logged and skipped.
+pub fn ingest_all(
+    conn: &Connection,
+    local_base: Option<&Path>,
+    sources_dir: Option<&Path>,
+    idx: &WorktreeIndex,
+) -> anyhow::Result<IngestSummary> {
+    let mut total = IngestSummary::default();
+    if let Some(base) = local_base {
+        total = ingest_source(conn, base, LOCAL_SOURCE, idx)?;
+    }
+    if let Some(dir) = sources_dir {
+        for (host, root) in remote_sources(dir) {
+            match ingest_source(conn, &root, &host, idx) {
+                Ok(s) => {
+                    total.events_inserted += s.events_inserted;
+                    total.files_processed += s.files_processed;
+                    total.files_skipped += s.files_skipped;
+                }
+                Err(e) => {
+                    tracing::warn!(source = %host, error = %e, "failed to ingest remote source; skipping");
+                }
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// Run a full incremental ingest from an arbitrary base directory.
@@ -639,6 +746,15 @@ pub fn ingest(conn: &Connection) -> anyhow::Result<IngestSummary> {
 pub fn ingest_from(
     conn: &Connection,
     base_dir: &Path,
+    idx: &WorktreeIndex,
+) -> anyhow::Result<IngestSummary> {
+    ingest_source(conn, base_dir, LOCAL_SOURCE, idx)
+}
+
+fn ingest_source(
+    conn: &Connection,
+    base_dir: &Path,
+    source: &str,
     idx: &WorktreeIndex,
 ) -> anyhow::Result<IngestSummary> {
     let pattern = base_dir.join("**").join("*.jsonl");
@@ -653,7 +769,7 @@ pub fn ingest_from(
 
     for path in paths {
         let path_display = path.display().to_string();
-        match ingest_file(conn, &path, idx) {
+        match ingest_file(conn, &path, source, idx) {
             Ok((skipped, inserted)) => {
                 if skipped {
                     summary.files_skipped += 1;
@@ -675,7 +791,12 @@ pub fn ingest_from(
 ///
 /// Returns `(skipped, inserted)` where `skipped=true` means the file was
 /// unchanged and not read.
-fn ingest_file(conn: &Connection, path: &Path, idx: &WorktreeIndex) -> anyhow::Result<(bool, u64)> {
+fn ingest_file(
+    conn: &Connection,
+    path: &Path,
+    source: &str,
+    idx: &WorktreeIndex,
+) -> anyhow::Result<(bool, u64)> {
     let path_str = path.to_string_lossy().to_string();
 
     let metadata = std::fs::metadata(path)?;
@@ -781,7 +902,7 @@ fn ingest_file(conn: &Connection, path: &Path, idx: &WorktreeIndex) -> anyhow::R
         }
 
         let project_path = record.cwd.clone().unwrap_or_default();
-        let project_name = derive_project_name(record.cwd.as_deref(), idx);
+        let project_name = derive_source_project_name(source, record.cwd.as_deref(), idx);
 
         let usage = pricing::Usage {
             input_tokens: raw_usage.input_tokens,
@@ -810,6 +931,7 @@ fn ingest_file(conn: &Connection, path: &Path, idx: &WorktreeIndex) -> anyhow::R
             timestamp: &timestamp,
             git_branch: record.git_branch.as_deref(),
             ingested_at: &now,
+            source,
         };
 
         db::insert_event(conn, &event_row)?;
@@ -1677,5 +1799,151 @@ mod tests {
             "expected at least 4 events from fixture, got {}",
             summary.events_inserted
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Remote sources
+    // -----------------------------------------------------------------------
+
+    fn event_line(msg: &str, req: &str, cwd: &str, input: u64) -> String {
+        format!(
+            r#"{{"type":"assistant","requestId":"{req}","sessionId":"s1","cwd":"{cwd}","timestamp":"2026-07-01T10:00:00.000Z","message":{{"id":"{msg}","model":"claude-sonnet-4-6","usage":{{"input_tokens":{input},"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}}}}"#
+        ) + "\n"
+    }
+
+    #[test]
+    fn test_derive_source_project_name() {
+        let idx = WorktreeIndex::empty();
+        assert_eq!(
+            derive_source_project_name(LOCAL_SOURCE, Some("/home/dev/demo"), &idx),
+            "dev/demo"
+        );
+        assert_eq!(
+            derive_source_project_name("remote-host-1", Some("/home/dev/demo"), &idx),
+            "dev/demo \u{00b7} remote-host-1"
+        );
+        assert_eq!(
+            derive_source_project_name("remote-host-1", None, &idx),
+            "unknown \u{00b7} remote-host-1"
+        );
+    }
+
+    #[test]
+    fn test_derive_remote_ignores_local_git_file() {
+        let tmp = TempDir::new().unwrap();
+        let root = make_git_worktree(
+            &tmp,
+            Some("gitdir: /Users/x/dev/meki/backend/.git/worktrees/brave-otter\n"),
+        );
+        let name = derive_source_project_name(
+            "remote-host-1",
+            Some(root.to_str().unwrap()),
+            &WorktreeIndex::empty(),
+        );
+        assert_eq!(name, "brave-otter \u{00b7} remote-host-1");
+    }
+
+    #[test]
+    fn test_is_valid_source_name() {
+        assert!(is_valid_source_name("remote-host-1"));
+        assert!(!is_valid_source_name("local"));
+        assert!(!is_valid_source_name(".staging-x"));
+        assert!(!is_valid_source_name(""));
+        assert!(!is_valid_source_name("a b"));
+    }
+
+    fn rows_by_source(conn: &Connection) -> Vec<(String, String, i64)> {
+        conn.prepare(
+            "SELECT source, project_name, input_tokens FROM usage_events ORDER BY source, input_tokens",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn test_ingest_all_local_and_two_hosts() {
+        let tmp = TempDir::new().unwrap();
+        make_fixture_dir(
+            &tmp,
+            "local/p/a.jsonl",
+            &event_line("m1", "r1", "/home/dev/demo", 100),
+        );
+        make_fixture_dir(
+            &tmp,
+            "sources/remote-host-1/claude/p/a.jsonl",
+            &event_line("m2", "r2", "/home/dev/demo", 200),
+        );
+        make_fixture_dir(
+            &tmp,
+            "sources/remote-host-2/claude/p/a.jsonl",
+            &event_line("m3", "r3", "/home/dev/other", 300),
+        );
+        let conn = test_conn();
+        let idx = WorktreeIndex::empty();
+        let local = tmp.path().join("local");
+        let sources = tmp.path().join("sources");
+        let s = ingest_all(&conn, Some(&local), Some(&sources), &idx).unwrap();
+        assert_eq!(s.events_inserted, 3);
+        assert_eq!(s.files_processed, 3);
+        assert_eq!(
+            rows_by_source(&conn),
+            vec![
+                ("local".to_owned(), "dev/demo".to_owned(), 100),
+                (
+                    "remote-host-1".to_owned(),
+                    "dev/demo \u{00b7} remote-host-1".to_owned(),
+                    200
+                ),
+                (
+                    "remote-host-2".to_owned(),
+                    "dev/other \u{00b7} remote-host-2".to_owned(),
+                    300
+                ),
+            ]
+        );
+        let s = ingest_all(&conn, Some(&local), Some(&sources), &idx).unwrap();
+        assert_eq!(s.events_inserted, 0);
+        assert_eq!(s.files_skipped, 3);
+    }
+
+    #[test]
+    fn test_ingest_all_same_event_in_two_sources_counts_once() {
+        let tmp = TempDir::new().unwrap();
+        let line = event_line("m1", "r1", "/home/dev/demo", 100);
+        make_fixture_dir(&tmp, "local/p/a.jsonl", &line);
+        make_fixture_dir(&tmp, "sources/remote-host-1/claude/p/a.jsonl", &line);
+        let conn = test_conn();
+        ingest_all(
+            &conn,
+            Some(&tmp.path().join("local")),
+            Some(&tmp.path().join("sources")),
+            &WorktreeIndex::empty(),
+        )
+        .unwrap();
+        let rows = rows_by_source(&conn);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "local");
+    }
+
+    #[test]
+    fn test_ingest_all_without_sources_dir() {
+        let tmp = TempDir::new().unwrap();
+        make_fixture_dir(
+            &tmp,
+            "local/p/a.jsonl",
+            &event_line("m1", "r1", "/home/dev/demo", 100),
+        );
+        let local = tmp.path().join("local");
+        let idx = WorktreeIndex::empty();
+        let a = test_conn();
+        let b = test_conn();
+        let sa = ingest_all(&a, Some(&local), Some(&tmp.path().join("missing")), &idx).unwrap();
+        let sb = ingest_from(&b, &local, &idx).unwrap();
+        assert_eq!(sa.events_inserted, sb.events_inserted);
+        assert_eq!(sa.files_processed, sb.files_processed);
+        assert_eq!(rows_by_source(&a), rows_by_source(&b));
     }
 }
