@@ -1,4 +1,4 @@
-import { formatRunningAgents } from "./format";
+import { formatAgentsSummary } from "./format";
 import type { AgentsSnapshot } from "./types";
 
 const MAX_ROWS = 5;
@@ -18,7 +18,8 @@ const headingStyle = {
 } as const;
 
 /**
- * Projects with running agents (Claude Code sessions currently `busy`).
+ * Projects with active agents: Claude Code sessions currently `busy`
+ * (running) or `waiting`, counted apart.
  * Renders nothing until the first snapshot arrives.
  */
 export function RunningAgentsSection({ data }: RunningAgentsSectionProps) {
@@ -28,7 +29,7 @@ export function RunningAgentsSection({ data }: RunningAgentsSectionProps) {
   const extra = data.projects.length - rows.length;
 
   return (
-    <section aria-label="Agentes corriendo">
+    <section aria-label="Agentes">
       <h2 style={headingStyle}>Agentes</h2>
 
       {!data.available ? (
@@ -52,13 +53,12 @@ export function RunningAgentsSection({ data }: RunningAgentsSectionProps) {
               color: "var(--text-muted)",
             }}
           >
-            {formatRunningAgents(data.running)}
+            {formatAgentsSummary(data.running, data.waiting)}
           </p>
           {rows.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
               {rows.map((row) => {
-                const label =
-                  row.project === "unknown" ? UNKNOWN_LABEL : row.project;
+                const label = row.project === "unknown" ? UNKNOWN_LABEL : row.project;
                 return (
                   <div
                     key={row.project}
@@ -66,6 +66,7 @@ export function RunningAgentsSection({ data }: RunningAgentsSectionProps) {
                       display: "flex",
                       alignItems: "baseline",
                       justifyContent: "space-between",
+                      gap: "var(--space-xs)",
                       padding: "3px 0",
                       borderBottom: "1px solid var(--hairline)",
                     }}
@@ -90,9 +91,16 @@ export function RunningAgentsSection({ data }: RunningAgentsSectionProps) {
                         color: "var(--text-muted)",
                         fontVariantNumeric: "tabular-nums",
                         flexShrink: 0,
+                        display: "inline-flex",
+                        alignItems: "baseline",
+                        gap: "var(--space-2xs)",
                       }}
                     >
-                      {row.running}
+                      {row.running > 0 && <span>{row.running}</span>}
+                      {row.running > 0 && row.waiting > 0 && <span aria-hidden="true">·</span>}
+                      {row.waiting > 0 && (
+                        <span style={{ fontSize: 11 }}>{`${row.waiting} esperando`}</span>
+                      )}
                     </span>
                   </div>
                 );
