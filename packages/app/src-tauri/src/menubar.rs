@@ -128,22 +128,63 @@ pub fn apply_badge(app: &AppHandle) {
         m
     };
 
-    let title = {
+    let top = {
         let state = app.state::<AppState>();
         let snapshot = state.last_limits.lock().ok().and_then(|g| g.clone());
         format_badge(mode, snapshot.as_ref())
     };
+    // `off` stays icon-only: the agents line never shows without the badge.
+    let bottom = top
+        .as_ref()
+        .and_then(|_| agents_line(crate::agents::last_running(app)));
 
-    let tray_state = app.state::<TrayHandle>();
-    let guard = tray_state.0.lock();
-    if let Ok(guard) = guard {
-        if let Some(tray) = guard.as_ref() {
-            let _ = tray.set_title(title);
+    // Clone the tray handle and release the mutex before touching AppKit, so a
+    // slow/blocked tray update can never hold the TrayHandle lock.
+    let tray = {
+        let tray_state = app.state::<TrayHandle>();
+        let guard = match tray_state.0.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        guard.clone()
+    };
+    let Some(tray) = tray else {
+        return;
+    };
+
+    match (top, bottom) {
+        (Some(top), Some(bottom)) => {
+            #[cfg(target_os = "macos")]
+            crate::tray_macos::set_two_line_title(&tray, &top, &bottom);
+            // Other platforms have no multi-line tray title: one line.
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = tray.set_title(Some(format!("{top} \u{b7} {}", agents_count(&bottom))));
+            }
+        }
+        (top, _) => {
+            // A plain `setTitle` also drops any attributed (two-line) title.
+            let _ = tray.set_title(top);
             // tray-icon may resize/re-show its click overlay on title changes.
             #[cfg(target_os = "macos")]
-            crate::tray_macos::hide_overlay(tray);
+            crate::tray_macos::hide_overlay(&tray);
         }
     }
+}
+
+/// Second tray-title line: number of running agents. `None` when none run.
+pub fn agents_line(running: u32) -> Option<String> {
+    match running {
+        0 => None,
+        1 => Some("1 agente".to_owned()),
+        n => Some(format!("{n} agentes")),
+    }
+}
+
+/// Compact count for the single-line fallback (`"8 agentes"` -> `"8"`).
+#[cfg(not(target_os = "macos"))]
+fn agents_count(line: &str) -> &str {
+    line.split_whitespace().next().unwrap_or(line)
 }
 
 /// Return the current badge mode as its string value.
@@ -304,6 +345,13 @@ mod tests {
             format_badge(BadgeMode::Max, Some(&s)),
             Some("56%".to_owned())
         );
+    }
+
+    #[test]
+    fn agents_line_zero_one_many() {
+        assert_eq!(agents_line(0), None);
+        assert_eq!(agents_line(1), Some("1 agente".to_owned()));
+        assert_eq!(agents_line(8), Some("8 agentes".to_owned()));
     }
 
     #[test]

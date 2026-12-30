@@ -3,6 +3,8 @@ import { LimitsSection } from "@/features/limits/LimitsSection";
 import { useLimits } from "@/features/limits/useLimits";
 import { GroupBudgetsSection } from "@/features/budgets/GroupBudgetsSection";
 import { useGroupBudgets } from "@/features/budgets/useGroupBudgets";
+import { RunningAgentsSection } from "@/features/agents/RunningAgentsSection";
+import { useRunningAgents } from "@/features/agents/useRunningAgents";
 import { TodayByProjectList } from "@/features/usage/TodayByProjectList";
 import { useTodayByProject } from "@/features/usage/useTodayByProject";
 
@@ -55,6 +57,8 @@ export const LiveStatusPanel = forwardRef<LiveStatusPanelHandle>(
       refresh: refreshToday,
     } = useTodayByProject();
 
+    const { data: agentsData, refresh: refreshAgents } = useRunningAgents();
+
     // Used to conditionally show the GroupBudgetsSection + its surrounding separators
     const { snapshot: budgetsSnapshot, loading: budgetsLoading } = useGroupBudgets();
     const hasDefinedGroups =
@@ -68,13 +72,15 @@ export const LiveStatusPanel = forwardRef<LiveStatusPanelHandle>(
         refresh: () => {
           refreshLimits();
           void refreshToday();
+          void refreshAgents();
         },
         refreshIfStale: () => {
           refreshLimitsIfStale();
           void refreshToday();
+          void refreshAgents();
         },
       }),
-      [refreshLimits, refreshLimitsIfStale, refreshToday],
+      [refreshLimits, refreshLimitsIfStale, refreshToday, refreshAgents],
     );
 
     return (
@@ -86,6 +92,8 @@ export const LiveStatusPanel = forwardRef<LiveStatusPanelHandle>(
         }}
       >
         <LimitsSection snapshot={snapshot} loading={limitsLoading} />
+
+        <RunningAgentsSection data={agentsData} />
 
         <Separator />
 

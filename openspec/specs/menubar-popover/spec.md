@@ -176,3 +176,23 @@ Cuando el snapshot de límites esté disponible e incluya reinicios disponibles,
 #### Scenario: Sin reinicios
 - **WHEN** el snapshot no incluye reinicios disponibles
 - **THEN** la fila no se muestra
+
+### Requirement: Agentes corriendo por proyecto
+El popover SHALL mostrar, justo después de la sección de límites, una sección "Agentes" con un resumen ("Ningún agente corriendo" / "1 agente corriendo" / "N agentes corriendo") y una fila por proyecto con su conteo de agentes corriendo (nombre del proyecto con elipsis a la izquierda, conteo a la derecha en Geist Mono tabular), ordenados por conteo descendente y luego por nombre. Un agente está corriendo cuando su sesión en `~/.claude/sessions/<pid>.json` tiene `status == "busy"` y su proceso sigue vivo; los subagentes no se cuentan. Las sesiones sin proyecto resoluble se muestran como "Sin proyecto". Se muestran como máximo 5 filas, seguidas de "+N proyectos más". La sección MUST NOT renderizarse mientras no haya datos, y MUST mostrar "Sin datos" si el directorio de sesiones no existe. El conteo se consulta con `query_running_agents` al abrir el popover y se actualiza con el evento `agents-updated`.
+
+#### Scenario: Varios proyectos con agentes
+- **WHEN** hay 2 agentes corriendo en un proyecto y 1 en otro
+- **THEN** la sección muestra "3 agentes corriendo" y dos filas con 2 y 1, en ese orden
+
+#### Scenario: Ningún agente corriendo
+- **WHEN** ninguna sesión está en `busy`
+- **THEN** la sección muestra "Ningún agente corriendo" y no lista proyectos
+
+#### Scenario: Sesión inactiva
+- **WHEN** una sesión tiene `status` `idle`, ausente o desconocido
+- **THEN** no se cuenta como agente corriendo
+
+#### Scenario: Proceso muerto
+- **WHEN** una sesión figura como `busy` pero su proceso ya no existe
+- **THEN** no se cuenta como agente corriendo
+
