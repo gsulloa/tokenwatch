@@ -6,7 +6,7 @@ TBD - created by archiving change menubar-usage-badge. Update Purpose after arch
 ### Requirement: Etiqueta de uso en la barra de menú
 La aplicación SHALL poder mostrar el porcentaje de uso como **texto junto al
 icono del tray** en la barra de menú de macOS, usando `TrayIcon::set_title`. El
-texto de la primera línea MUST ser compacto (formato `"N%"`, sin decimales); cuando hay agentes corriendo se añade una segunda línea (ver "Agentes corriendo bajo el porcentaje"). El `TrayIcon` SHALL
+texto de la primera línea MUST ser compacto (formato `"N%"`, sin decimales); cuando hay agentes corriendo o esperando se añade una segunda línea (ver "Agentes corriendo bajo el porcentaje"). El `TrayIcon` SHALL
 conservarse en el estado de la app para poder actualizar el título después del
 arranque sin recrear el icono ni perder su posición. El modo `off` MUST dejar el
 ítem **solo con icono** (`set_title(None)`), que es el comportamiento por defecto.
@@ -14,6 +14,18 @@ arranque sin recrear el icono ni perder su posición. El modo `off` MUST dejar e
 #### Scenario: Etiqueta visible con datos
 - **WHEN** el modo de la etiqueta es `session` y el snapshot indica 45 % de sesión
 - **THEN** junto al icono del tray aparece el texto `45%`
+
+#### Scenario: Agentes corriendo y esperando
+- **WHEN** hay 3 agentes corriendo y 1 esperando
+- **THEN** la segunda línea es `3 agentes · 1 esperando`
+
+#### Scenario: Solo agentes esperando
+- **WHEN** no hay agentes corriendo y hay 1 esperando
+- **THEN** la segunda línea es `1 esperando`
+
+#### Scenario: Un agente pasa a esperar
+- **WHEN** el único agente corriendo pasa de `busy` a `waiting`
+- **THEN** en el siguiente sondeo la segunda línea cambia de `1 agente` a `1 esperando`
 
 #### Scenario: Modo solo icono por defecto
 - **WHEN** el modo de la etiqueta es `off`
@@ -109,9 +121,9 @@ Cuando el modo de la etiqueta es `session` y el snapshot de límites está dispo
 - **THEN** la etiqueta muestra `56%` sin prefijo
 
 ### Requirement: Agentes corriendo bajo el porcentaje
-Cuando el modo de la etiqueta no es `off` y hay al menos un agente de Claude Code corriendo (sesión con `status == "busy"` y proceso vivo), la etiqueta SHALL mostrar una **segunda línea** bajo el porcentaje con el conteo: `1 agente` o `N agentes`. En macOS la etiqueta de dos líneas SHALL renderse con título atribuido (fuente de sistema pequeña, dígitos monoespaciados, color de etiqueta del sistema); al volver a una línea, la fuente MUST restablecerse. Con cero agentes corriendo la etiqueta MUST mostrar solo el porcentaje, como antes. El modo `off` MUST seguir siendo solo icono, sin segunda línea. En plataformas sin título multilínea se SHALL mostrar una sola línea (p. ej. `45% · 8`).
+Cuando el modo de la etiqueta no es `off` y hay al menos un agente de Claude Code corriendo (sesión con `status == "busy"` y proceso vivo) o esperando (`status == "waiting"` y proceso vivo), la etiqueta SHALL mostrar una **segunda línea** bajo el porcentaje. Los corriendo se muestran como `1 agente` o `N agentes`; los esperando se cuentan aparte y se añaden como ` · N esperando` solo cuando hay al menos uno. Si no hay corriendo pero sí esperando, la línea MUST ser solo `N esperando`. En macOS la etiqueta de dos líneas SHALL renderse con título atribuido (fuente de sistema pequeña, dígitos monoespaciados, color de etiqueta del sistema); al volver a una línea, la fuente MUST restablecerse. Sin agentes corriendo ni esperando la etiqueta MUST mostrar solo el porcentaje. El modo `off` MUST seguir siendo solo icono, sin segunda línea. En plataformas sin título multilínea se SHALL mostrar una sola línea (p. ej. `45% · 8` o `45% · 3 · 1 esperando`).
 
-El conteo de agentes tiene su **propio sondeo local** cada 10 s sobre `~/.claude/sessions` (sin red ni SQLite) y recalcula la etiqueta solo cuando el conteo cambia; no depende de `limits-updated`.
+El conteo de agentes tiene su **propio sondeo local** cada 10 s sobre `~/.claude/sessions` (sin red ni SQLite) y recalcula la etiqueta solo cuando cambia el snapshot de agentes, incluido un cambio solo en los que esperan; no depende de `limits-updated`.
 
 #### Scenario: Agentes corriendo
 - **WHEN** el modo es `session`, la sesión está al 45 % y hay 8 agentes corriendo
@@ -122,7 +134,7 @@ El conteo de agentes tiene su **propio sondeo local** cada 10 s sobre `~/.claude
 - **THEN** la segunda línea es `1 agente`
 
 #### Scenario: Ningún agente corriendo
-- **WHEN** no hay agentes corriendo
+- **WHEN** no hay agentes corriendo ni esperando
 - **THEN** la etiqueta muestra solo el porcentaje, en una línea y con la fuente habitual
 
 #### Scenario: Modo solo icono

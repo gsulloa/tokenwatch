@@ -178,21 +178,29 @@ Cuando el snapshot de límites esté disponible e incluya reinicios disponibles,
 - **THEN** la fila no se muestra
 
 ### Requirement: Agentes corriendo por proyecto
-El popover SHALL mostrar, justo después de la sección de límites, una sección "Agentes" con un resumen ("Ningún agente corriendo" / "1 agente corriendo" / "N agentes corriendo") y una fila por proyecto con su conteo de agentes corriendo (nombre del proyecto con elipsis a la izquierda, conteo a la derecha en Geist Mono tabular), ordenados por conteo descendente y luego por nombre. Un agente está corriendo cuando su sesión en `~/.claude/sessions/<pid>.json` tiene `status == "busy"` y su proceso sigue vivo; los subagentes no se cuentan. Las sesiones sin proyecto resoluble se muestran como "Sin proyecto". Se muestran como máximo 5 filas, seguidas de "+N proyectos más". La sección MUST NOT renderizarse mientras no haya datos, y MUST mostrar "Sin datos" si el directorio de sesiones no existe. El conteo se consulta con `query_running_agents` al abrir el popover y se actualiza con el evento `agents-updated`.
+El popover SHALL mostrar, justo después de la sección de límites, una sección "Agentes" con un resumen ("Ningún agente corriendo" / "1 agente corriendo" / "N agentes corriendo") y una fila por proyecto con su conteo de agentes corriendo (nombre del proyecto con elipsis a la izquierda, conteo a la derecha en Geist Mono tabular), ordenados por agentes corriendo descendente, luego por esperando descendente y luego por nombre. Un agente está corriendo cuando su sesión en `~/.claude/sessions/<pid>.json` tiene `status == "busy"` y su proceso sigue vivo; los subagentes no se cuentan. Un agente está esperando cuando su sesión tiene `status == "waiting"` y su proceso sigue vivo; SHALL contarse aparte de los corriendo, en el resumen ("N agentes corriendo · M esperando", o "1 agente esperando" / "M agentes esperando" si no hay corriendo) y en la fila de su proyecto ("N · M esperando", omitiendo la parte que sea cero), con estilo neutro. Las sesiones sin proyecto resoluble se muestran como "Sin proyecto". Se muestran como máximo 5 filas, seguidas de "+N proyectos más". La sección MUST NOT renderizarse mientras no haya datos, y MUST mostrar "Sin datos" si el directorio de sesiones no existe. El conteo se consulta con `query_running_agents` al abrir el popover y se actualiza con el evento `agents-updated`.
 
 #### Scenario: Varios proyectos con agentes
 - **WHEN** hay 2 agentes corriendo en un proyecto y 1 en otro
 - **THEN** la sección muestra "3 agentes corriendo" y dos filas con 2 y 1, en ese orden
 
 #### Scenario: Ningún agente corriendo
-- **WHEN** ninguna sesión está en `busy`
+- **WHEN** ninguna sesión está en `busy` ni en `waiting`
 - **THEN** la sección muestra "Ningún agente corriendo" y no lista proyectos
 
 #### Scenario: Sesión inactiva
 - **WHEN** una sesión tiene `status` `idle`, ausente o desconocido
-- **THEN** no se cuenta como agente corriendo
+- **THEN** no se cuenta como agente corriendo ni esperando
 
 #### Scenario: Proceso muerto
-- **WHEN** una sesión figura como `busy` pero su proceso ya no existe
-- **THEN** no se cuenta como agente corriendo
+- **WHEN** una sesión figura como `busy` o `waiting` pero su proceso ya no existe
+- **THEN** no se cuenta como agente corriendo ni esperando
+
+#### Scenario: Agentes esperando
+- **WHEN** un proyecto tiene 2 agentes corriendo y 1 esperando
+- **THEN** el resumen es "2 agentes corriendo · 1 esperando" y la fila del proyecto muestra "2 · 1 esperando"
+
+#### Scenario: Solo agentes esperando en el panel
+- **WHEN** no hay agentes corriendo y hay 1 esperando
+- **THEN** el resumen es "1 agente esperando" y la fila de su proyecto muestra "1 esperando"
 
