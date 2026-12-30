@@ -26,6 +26,45 @@ Requisitos en el host: `bash`, `jq`, `tar` y `find`. No se instala nada en el ho
   instancia, el sync la encendería: usa un alias que no lo haga. Con el host
   apagado, el sync registra "no disponible" y sigue.
 
+### Alias SSH con EC2 Instance Connect (sin llaves en el host)
+
+Para quien accede al host solo por SSM y no tiene llaves instaladas en él.
+
+1. Crea una llave dedicada, sin passphrase:
+
+   ```sh
+   ssh-keygen -t ed25519 -N '' -C remote-sync -f ~/.ssh/remote-sync
+   ```
+
+2. Agrega el alias a `~/.ssh/config` (reemplaza los valores entre `<...>`):
+
+   ```sshconfig
+   Host remote-host-1
+     HostName <instance-id>
+     HostKeyAlias remote-host-1
+     User <usuario-del-host>
+     IdentityFile ~/.ssh/remote-sync
+     IdentitiesOnly yes
+     StrictHostKeyChecking accept-new
+     ProxyCommand sh -c "aws ec2-instance-connect send-ssh-public-key --instance-id %h --availability-zone <az> --instance-os-user <usuario-del-host> --ssh-public-key file://$HOME/.ssh/remote-sync.pub --profile <profile> --region <region> >/dev/null && aws ssm start-session --target %h --profile <profile> --region <region> --document-name AWS-StartSSHSession --parameters portNumber=%p"
+   ```
+
+Cómo funciona: en cada conexión se sube la llave pública al host por 60 s y se
+entra por SSM; no queda nada instalado en el host. `aws ssm start-session` no
+enciende la instancia. Hace falta:
+
+- Credenciales AWS vigentes. Si caducan, el sync registra "no disponible".
+- Que el host acepte Instance Connect: paquete `ec2-instance-connect` instalado y
+  permiso IAM `ec2-instance-connect:SendSSHPublicKey`.
+
+`%d` **no** es un token válido en `ProxyCommand`; por eso se usa `$HOME`.
+
+Pruébalo con el host ya encendido:
+
+```sh
+ssh -o BatchMode=yes remote-host-1 true
+```
+
 ## Instalación
 
 Copia los dos scripts juntos:
