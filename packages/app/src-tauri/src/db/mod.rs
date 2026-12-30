@@ -14,11 +14,14 @@ use crate::config::app_identity::DB_FILENAME;
 ///
 /// Uses `directories::ProjectDirs` (bundle id `com.tokenwatch.app`) to locate
 /// the data dir, creates it if needed, then opens/migrates the database.
+/// App data directory (`~/Library/Application Support/com.tokenwatch.TokenWatch` on macOS).
+pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
+    directories::ProjectDirs::from("com", "tokenwatch", "TokenWatch")
+        .map(|d| d.data_dir().to_path_buf())
+}
+
 pub fn open_default() -> SqlResult<Connection> {
-    let data_dir = directories::ProjectDirs::from("com", "tokenwatch", "TokenWatch")
-        .expect("cannot determine app data directory")
-        .data_dir()
-        .to_path_buf();
+    let data_dir = data_dir().expect("cannot determine app data directory");
 
     std::fs::create_dir_all(&data_dir)
         .map_err(|_| rusqlite::Error::InvalidPath(data_dir.clone()))?;
@@ -103,6 +106,14 @@ fn migrate(conn: &Connection) -> SqlResult<()> {
         // the backfill opens its own transaction, so do NOT wrap here.
         apply_v8(conn)?;
         set_meta(conn, "schema_version", "8")?;
+    }
+
+    if version < 9 {
+        // DDL only — safe to wrap in a transaction.
+        let tx = conn.unchecked_transaction()?;
+        apply_v9(&tx)?;
+        set_meta(&tx, "schema_version", "9")?;
+        tx.commit()?;
     }
 
     Ok(())
@@ -225,6 +236,25 @@ fn apply_v8(conn: &Connection) -> SqlResult<()> {
     backfill_project_names_and_remap_groups(conn, &idx)
 }
 
+fn has_source_column(conn: &Connection) -> SqlResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_events') WHERE name = 'source')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Migration v9 — add `usage_events.source` (`'local'` or a remote host name).
+/// Existing rows become `'local'` through the column default. Idempotent.
+fn apply_v9(conn: &Connection) -> SqlResult<()> {
+    if !has_source_column(conn)? {
+        conn.execute_batch(
+            "ALTER TABLE usage_events ADD COLUMN source TEXT NOT NULL DEFAULT 'local';",
+        )?;
+    }
+    Ok(())
+}
+
 /// Re-derive project_name for every row (no group remap). Used by v2–v4, which
 /// run before project_group_members exists (v5).
 fn backfill_project_names(conn: &Connection, idx: &crate::ingest::WorktreeIndex) -> SqlResult<()> {
@@ -240,8 +270,9 @@ fn backfill_project_names_and_remap_groups(
     backfill_inner(conn, idx, true)
 }
 
-/// Recompute `project_name` for every row from its stored `project_path`,
-/// updating in place within a single transaction (atomic). Idempotent: running
+/// Recompute `project_name` for every row from its stored `project_path` and
+/// `source` (remote rows keep their `" · <host>"` label; DBs older than v9 have
+/// no `source` column and are all treated as local), updating in place within a single transaction (atomic). Idempotent: running
 /// on already-correct data is a no-op. Only rows whose name changes are written.
 ///
 /// **D19 contract**: any future re-derivation that changes the rule MUST call
@@ -252,29 +283,38 @@ fn backfill_inner(
     idx: &crate::ingest::WorktreeIndex,
     remap_groups: bool,
 ) -> SqlResult<()> {
-    let mut stmt =
-        conn.prepare("SELECT dedup_key, project_path, project_name FROM usage_events")?;
-    let rows: Vec<(String, String, String)> = stmt
+    let source_expr = if has_source_column(conn)? {
+        "source"
+    } else {
+        "'local'"
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT dedup_key, project_path, project_name, {source_expr} FROM usage_events"
+    ))?;
+    let rows: Vec<(String, String, String, String)> = stmt
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?
         .collect::<SqlResult<_>>()?;
     drop(stmt);
 
-    let mut cache: HashMap<String, String> = HashMap::new();
+    let mut cache: HashMap<(String, String), String> = HashMap::new();
     let mut transitions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let tx = conn.unchecked_transaction()?;
     {
         let mut upd =
             tx.prepare_cached("UPDATE usage_events SET project_name = ?1 WHERE dedup_key = ?2")?;
-        for (dedup_key, project_path, current_name) in rows {
+        for (dedup_key, project_path, current_name, source) in rows {
             let new_name = cache
-                .entry(project_path.clone())
-                .or_insert_with(|| crate::ingest::derive_project_name(Some(&project_path), idx))
+                .entry((source.clone(), project_path.clone()))
+                .or_insert_with(|| {
+                    crate::ingest::derive_source_project_name(&source, Some(&project_path), idx)
+                })
                 .clone();
             if new_name != current_name {
                 upd.execute(params![new_name, dedup_key])?;
@@ -416,6 +456,7 @@ pub struct UsageEventRow<'a> {
     pub timestamp: &'a str,
     pub git_branch: Option<&'a str>,
     pub ingested_at: &'a str,
+    pub source: &'a str,
 }
 
 /// Insert a usage event. Silently ignores duplicates (idempotent).
@@ -424,8 +465,8 @@ pub fn insert_event(conn: &Connection, row: &UsageEventRow<'_>) -> SqlResult<()>
         "INSERT INTO usage_events (
             dedup_key, session_id, project_path, project_name, model,
             input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-            total_tokens, cost, timestamp, git_branch, ingested_at
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+            total_tokens, cost, timestamp, git_branch, ingested_at, source
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
          ON CONFLICT(dedup_key) DO NOTHING",
         params![
             row.dedup_key,
@@ -442,6 +483,7 @@ pub fn insert_event(conn: &Connection, row: &UsageEventRow<'_>) -> SqlResult<()>
             row.timestamp,
             row.git_branch,
             row.ingested_at,
+            row.source,
         ],
     )?;
     Ok(())
@@ -550,7 +592,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(version, "8");
+        assert_eq!(version, "9");
     }
 
     #[test]
@@ -571,6 +613,7 @@ mod tests {
             timestamp: "2026-07-01T12:00:00Z",
             git_branch: Some("main"),
             ingested_at: "2026-07-01T12:01:00Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
         insert_event(&conn, &row).unwrap(); // second insert should be ignored
@@ -599,6 +642,7 @@ mod tests {
             timestamp: "2026-07-02T08:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-02T08:01:00Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -662,6 +706,7 @@ mod tests {
                 timestamp: "2026-07-01T00:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-01T00:00:01Z",
+                source: "local",
             };
             insert_event(&conn, &row).unwrap();
         }
@@ -700,6 +745,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -761,6 +807,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -800,6 +847,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -843,6 +891,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -893,6 +942,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -941,6 +991,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -1004,6 +1055,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -1045,6 +1097,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -1095,6 +1148,7 @@ mod tests {
             timestamp: "2026-07-01T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-07-01T00:00:01Z",
+            source: "local",
         };
         insert_event(&conn, &row).unwrap();
 
@@ -1147,6 +1201,7 @@ mod tests {
             timestamp: "2026-10-20T00:00:00Z",
             git_branch: None,
             ingested_at: "2026-10-20T00:00:01Z",
+            source: "local",
         };
         insert_event(conn, &row).unwrap();
     }
@@ -1396,5 +1451,104 @@ mod tests {
         let conn = test_conn();
         apply_v8(&conn).unwrap();
         assert_eq!(count_events(&conn).unwrap(), 0);
+    }
+
+    const V9_INSERT: &str = "INSERT INTO usage_events (dedup_key, session_id, project_path, project_name, model, timestamp, ingested_at) VALUES ('k1','s','/home/dev/demo','dev/demo','claude-sonnet-4-6','2026-10-20T00:00:00Z','2026-10-20T00:00:01Z')";
+
+    #[test]
+    fn test_v9_adds_source_to_existing_rows() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("t.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_v1(&conn).unwrap();
+            apply_v5(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+            )
+            .unwrap();
+            set_meta(&conn, "schema_version", "8").unwrap();
+            conn.execute(V9_INSERT, []).unwrap();
+        }
+        let conn = open_at(&path.to_string_lossy()).unwrap();
+        let (source, name): (String, String) = conn
+            .query_row(
+                "SELECT source, project_name FROM usage_events WHERE dedup_key = 'k1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(source, "local");
+        assert_eq!(name, "dev/demo");
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "9");
+    }
+
+    #[test]
+    fn test_v9_idempotent() {
+        let conn = test_conn();
+        apply_v9(&conn).unwrap();
+        apply_v9(&conn).unwrap();
+        assert!(has_source_column(&conn).unwrap());
+    }
+
+    #[test]
+    fn test_v1_db_migrates_to_v9() {
+        // Calls the steps directly: `migrate` would run v8 and read the real home.
+        let conn = Connection::open_in_memory().unwrap();
+        apply_v1(&conn).unwrap();
+        conn.execute(V9_INSERT, []).unwrap();
+        assert!(!has_source_column(&conn).unwrap());
+        apply_v2(&conn).unwrap();
+        apply_v9(&conn).unwrap();
+        let (source, name): (String, String) = conn
+            .query_row("SELECT source, project_name FROM usage_events", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(source, "local");
+        assert_eq!(name, "dev/demo");
+    }
+
+    #[test]
+    fn test_backfill_keeps_remote_label() {
+        let conn = test_conn();
+        let path = "/Users/x/conductor/workspaces/tub2/chengdu-v4";
+        v8_seed(&conn, "local1", path, "stale");
+        let row = UsageEventRow {
+            dedup_key: "remote1",
+            session_id: "s",
+            project_path: path,
+            project_name: "stale",
+            model: "claude-sonnet-4-6",
+            input_tokens: 1,
+            output_tokens: 1,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+            total_tokens: 2,
+            cost: 0.0,
+            timestamp: "2026-10-20T00:00:00Z",
+            git_branch: None,
+            ingested_at: "2026-10-20T00:00:01Z",
+            source: "remote-host-1",
+        };
+        insert_event(&conn, &row).unwrap();
+        backfill_project_names_and_remap_groups(&conn, &v8_idx()).unwrap();
+        let name_of = |k: &str| -> String {
+            conn.query_row(
+                "SELECT project_name FROM usage_events WHERE dedup_key = ?1",
+                params![k],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(name_of("local1"), "inventures/tub2");
+        assert_eq!(name_of("remote1"), "tub2 \u{00b7} remote-host-1");
     }
 }
