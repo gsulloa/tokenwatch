@@ -152,7 +152,7 @@ El sistema SHALL derivar `project_name` reconociendo la estructura de workspaces
 - **THEN** el `project_name` es `unknown`
 
 ### Requirement: Backfill de nombres de proyecto existentes
-El sistema SHALL recomputar `project_name` para las filas ya almacenadas en `usage_events` a partir de su `project_path` (el `cwd` crudo persistido), mediante migraciones gateadas por `schema_version`. Cada migración MUST ser idempotente y no MUST requerir re-ingerir los logs originales. Cuando la regla de derivación cambie, el sistema SHALL introducir una nueva migración de backfill para que las filas históricas adopten la regla vigente. El backfill vigente MUST usar los índices de Paseo y Conductor cargados una vez al inicio de la migración y SHALL escribir sólo las filas cuyo `project_name` cambia. Un fallo al cargar cualquiera de los índices MUST NOT hacer fallar la migración. En la misma transacción, el backfill vigente SHALL remapear `project_group_members` para cada nombre antiguo cuyas filas pasaron todas a un único nombre nuevo, salvo `unknown`.
+El sistema SHALL recomputar `project_name` para las filas ya almacenadas en `usage_events` a partir de su `project_path` (el `cwd` crudo persistido), mediante migraciones gateadas por `schema_version`. Cada migración MUST ser idempotente y no MUST requerir re-ingerir los logs originales. Cuando la regla de derivación cambie, el sistema SHALL introducir una nueva migración de backfill para que las filas históricas adopten la regla vigente. El backfill vigente MUST usar los índices de Paseo y Conductor cargados una vez al inicio de la migración y SHALL escribir sólo las filas cuyo `project_name` cambia. Un fallo al cargar cualquiera de los índices MUST NOT hacer fallar la migración. En la misma transacción, el backfill vigente SHALL remapear `project_group_members` para cada nombre antiguo cuyas filas pasaron todas a un único nombre nuevo, salvo `unknown`. El backfill MUST derivar el nombre según el `source` de cada fila, conservando la etiqueta de host de las filas remotas.
 
 #### Scenario: Worktrees históricos corregidos
 - **WHEN** existen filas cuyo `project_path` es un worktree de agente y cuyo `project_name` fue derivado por una regla antigua (ej. `worktrees/agent-XXXX`) y se aplica la migración vigente
@@ -188,7 +188,7 @@ El sistema SHALL recomputar `project_name` para las filas ya almacenadas en `usa
 
 #### Scenario: Versión de esquema tras la migración
 - **WHEN** se abre una base nueva o existente con la versión vigente del binario
-- **THEN** `schema_version` queda en `8`
+- **THEN** `schema_version` queda en `9`
 
 ### Requirement: Reconciliación del costo persistido ante cambios en la tabla de precios
 
@@ -292,3 +292,33 @@ El `project_name` MUST derivarse del root principal con las reglas no-Paseo (p. 
 #### Scenario: Base de Conductor en WAL sin archivos auxiliares
 - **WHEN** `conductor.db` está en modo WAL y no existen `-wal` ni `-shm` (Conductor cerrado)
 - **THEN** el sistema igual lee la base en sólo lectura sin crear archivos auxiliares
+
+### Requirement: Orígenes de uso remotos
+El sistema SHALL ingerir, además del origen local, cada directorio `<app-data>/sources/<host>/claude/**/*.jsonl` con el mismo parser y avance incremental por archivo. Cada evento MUST guardar su origen en `source` (`local` o el nombre del host). La clave de deduplicación MUST NOT depender del origen. El `project_name` de un evento remoto MUST ser `"<proyecto> · <host>"`, derivado solo de su `cwd`, sin consultar índices ni archivos locales. La ausencia de `sources/` MUST NOT afectar la ingesta local.
+
+#### Scenario: Local y hosts remotos
+- **WHEN** hay eventos distintos en el origen local y en dos hosts
+- **THEN** cada uno se cuenta una vez, con su `source`, y los remotos aparecen como proyectos separados con la etiqueta de su host
+
+#### Scenario: Evento repetido entre orígenes
+- **WHEN** el mismo `message.id` + `requestId` aparece en dos orígenes
+- **THEN** existe una sola fila
+
+#### Scenario: Sin hosts configurados
+- **WHEN** no existe `<app-data>/sources`
+- **THEN** la ingesta local funciona igual y no se registra ningún error
+
+### Requirement: Sincronización externa de hosts remotos
+El script de sincronización SHALL traer por SSH, desde cada host de `<app-data>/hosts.conf`, solo campos de uso (tipo, ids, modelo, cuatro conteos de token, timestamp, `cwd`, rama y sesión). MUST NOT transferir contenido de mensajes, MUST descartar líneas incompletas o inválidas y MUST NOT encender hosts. La primera sincronización SHALL importar todo el historial disponible. MUST ejecutarse fuera del proceso de la app.
+
+#### Scenario: Host no disponible
+- **WHEN** un host configurado no responde por SSH
+- **THEN** se omite sin error, sus datos previos se conservan y los demás hosts se sincronizan
+
+#### Scenario: Contenido de mensajes
+- **WHEN** un log del host contiene texto de mensajes
+- **THEN** ese texto no aparece en los archivos sincronizados ni en la base de datos
+
+#### Scenario: Sincronización repetida
+- **WHEN** se sincroniza e ingiere dos veces sin uso nuevo
+- **THEN** no se crean filas adicionales

@@ -657,6 +657,7 @@ mod tests {
                 timestamp: ts,
                 git_branch: None,
                 ingested_at: ts,
+                source: "local",
             },
         )
         .unwrap();
@@ -687,7 +688,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(version, "8");
+        assert_eq!(version, "9");
     }
 
     // -----------------------------------------------------------------------
@@ -1375,6 +1376,7 @@ mod tests {
                 timestamp: "2026-07-05T12:00:00.000Z",
                 git_branch: None,
                 ingested_at: "2026-07-05T12:00:00.000Z",
+                source: "local",
             },
         )
         .unwrap();
@@ -1389,5 +1391,41 @@ mod tests {
 
         let notes = evaluate_group_alerts(&conn, &snap, Some("2026-07-05T15:00:00Z"));
         assert!(notes.is_empty(), "zero cost must not trip usd cap");
+    }
+
+    #[test]
+    fn test_remote_usage_counts_in_group_shares() {
+        let conn = test_conn();
+        conn.execute("INSERT INTO project_groups (name, budget_basis, budget_value, created_at) VALUES ('ClienteA', 'share', 30.0, '2026-01-01T00:00:00Z')", []).unwrap();
+        let g = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO project_group_members VALUES ('demo', ?1)",
+            params![g],
+        )
+        .unwrap();
+        insert_event(&conn, "e1", "demo", 1.0, "2026-07-05T12:00:00.000Z");
+        insert_event(
+            &conn,
+            "e2",
+            "demo \u{00b7} remote-host-1",
+            3.0,
+            "2026-07-05T12:01:00.000Z",
+        );
+        let state = make_state_with_session("2026-07-05T15:00:00Z");
+        let snap = compute_group_budgets(&conn, &state);
+        let grp = snap.rows.iter().find(|r| r.name == "ClienteA").unwrap();
+        let otros = snap.rows.iter().find(|r| r.name == "otros").unwrap();
+        assert!((grp.local_cost_share_pct - 25.0).abs() < 1e-6);
+        assert!((otros.local_cost_share_pct - 75.0).abs() < 1e-6);
+
+        conn.execute(
+            "INSERT INTO project_group_members VALUES ('demo \u{00b7} remote-host-1', ?1)",
+            params![g],
+        )
+        .unwrap();
+        let snap = compute_group_budgets(&conn, &state);
+        let grp = snap.rows.iter().find(|r| r.name == "ClienteA").unwrap();
+        assert!((grp.local_cost_share_pct - 100.0).abs() < 1e-6);
+        assert!((grp.session_weighted_pct.unwrap() - 42.0).abs() < 1e-6);
     }
 }

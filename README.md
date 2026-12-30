@@ -23,6 +23,7 @@ TokenWatch sits in the macOS menu bar and gives you real-time and historical vis
 - Auto-reads `~/.claude/projects/**/*.jsonl` (Claude Code session logs).
 - Deduplicates by message ID, polls every ~30 s with incremental reads (only changed files).
 - Aggregates by project + model, normalizes Conductor workspace names.
+- Optionally includes usage from remote hosts over SSH, shown as separate projects (see [docs/REMOTE_SYNC.md](docs/REMOTE_SYNC.md)).
 - Prices Opus / Sonnet / Haiku tokens (including cache hits) to USD using the current Anthropic rate table.
 
 ### Other

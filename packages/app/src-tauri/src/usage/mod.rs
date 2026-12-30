@@ -581,6 +581,7 @@ mod tests {
                 timestamp: "2026-06-01T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-01T10:01:00Z",
+                source: "local",
             },
             // Day 1 — sonnet
             UsageEventRow {
@@ -598,6 +599,7 @@ mod tests {
                 timestamp: "2026-06-01T11:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-01T10:01:00Z",
+                source: "local",
             },
             // Day 2 — opus, different project
             UsageEventRow {
@@ -615,6 +617,7 @@ mod tests {
                 timestamp: "2026-06-02T09:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-02T09:01:00Z",
+                source: "local",
             },
             // Day 5 — sonnet (gap on days 3 and 4)
             UsageEventRow {
@@ -632,6 +635,7 @@ mod tests {
                 timestamp: "2026-06-05T14:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-05T14:01:00Z",
+                source: "local",
             },
         ];
 
@@ -854,6 +858,7 @@ mod tests {
                 timestamp: "2026-07-01T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-01T10:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "gap2:r2",
@@ -870,6 +875,7 @@ mod tests {
                 timestamp: "2026-07-03T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-03T10:01:00Z",
+                source: "local",
             },
         ];
         for r in &rows {
@@ -920,6 +926,7 @@ mod tests {
                 timestamp: "2026-07-04T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-04T10:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "h2:r2",
@@ -936,6 +943,7 @@ mod tests {
                 timestamp: "2026-07-04T11:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-04T11:01:00Z",
+                source: "local",
             },
         ];
         for r in &rows {
@@ -1024,6 +1032,7 @@ mod tests {
                 timestamp: recent_ts,
                 git_branch: None,
                 ingested_at: "2026-07-04T12:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "dt2:r2",
@@ -1040,6 +1049,7 @@ mod tests {
                 timestamp: old_ts,
                 git_branch: None,
                 ingested_at: "2026-07-03T11:01:00Z",
+                source: "local",
             },
         ];
         for r in &rows {
@@ -1091,6 +1101,7 @@ mod tests {
                 timestamp: "2026-07-04T02:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-04T02:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "h24:r2",
@@ -1108,6 +1119,7 @@ mod tests {
                 timestamp: "2026-07-04T20:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-07-04T20:01:00Z",
+                source: "local",
             },
         ];
         for r in &rows {
@@ -1182,6 +1194,7 @@ mod tests {
             timestamp: "2026-07-10T10:30:00Z",
             git_branch: None,
             ingested_at: "2026-07-10T10:31:00Z",
+            source: "local",
         };
         db::insert_event(&conn, &row).unwrap();
 
@@ -1235,6 +1248,7 @@ mod tests {
             timestamp: "2026-07-04T23:30:00Z",
             git_branch: None,
             ingested_at: "2026-07-04T23:31:00Z",
+            source: "local",
         };
         db::insert_event(&conn, &row).unwrap();
 
@@ -1295,6 +1309,7 @@ mod tests {
                 timestamp: "2025-12-31T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2025-12-31T10:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "yr:r2",
@@ -1311,6 +1326,7 @@ mod tests {
                 timestamp: "2026-01-05T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-01-05T10:01:00Z",
+                source: "local",
             },
         ];
         for r in &rows {
@@ -1420,6 +1436,7 @@ mod tests {
                 timestamp: "2026-06-01T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-01T10:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "g1:r2",
@@ -1436,6 +1453,7 @@ mod tests {
                 timestamp: "2026-06-02T09:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-02T09:01:00Z",
+                source: "local",
             },
         ];
         for row in &events {
@@ -1499,6 +1517,7 @@ mod tests {
                 timestamp: "2026-06-01T10:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-01T10:01:00Z",
+                source: "local",
             },
             UsageEventRow {
                 dedup_key: "g2:r2",
@@ -1515,6 +1534,7 @@ mod tests {
                 timestamp: "2026-06-01T11:00:00Z",
                 git_branch: None,
                 ingested_at: "2026-06-01T11:01:00Z",
+                source: "local",
             },
         ];
         for row in &events {
@@ -1568,6 +1588,7 @@ mod tests {
             timestamp: "2026-06-01T10:00:00Z",
             git_branch: None,
             ingested_at: "2026-06-01T10:01:00Z",
+            source: "local",
         }];
         for row in &events {
             db::insert_event(&conn, row).unwrap();
