@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-30
+
+### Added
+- consolidate token usage from remote hosts (#58)
+
+
+
 ## [0.5.1] - 2026-12-30
 
 ### Added
