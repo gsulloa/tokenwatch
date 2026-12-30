@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod budgets;
 pub mod config;
 pub mod db;
@@ -70,8 +71,14 @@ pub fn run() {
             // Spawn the limits polling task: fetch limits at startup + every 5 min.
             limits::spawn_limits_polling_task(app.handle().clone());
 
+            // Agents state must exist before the tray (apply_badge reads it).
+            app.manage(agents::AgentsState::default());
+
             // Build the system tray icon with a context menu.
             build_tray(app)?;
+
+            // Local poll of running Claude Code agents (every 10 s).
+            agents::spawn_agents_polling_task(app.handle().clone());
 
             // ----------------------------------------------------------------
             // macOS: Convert the popover WebviewWindow into a non-activating
@@ -220,6 +227,7 @@ pub fn run() {
             usage::query_series,
             usage::usage_meta,
             usage::query_today_by_project,
+            agents::query_running_agents,
             limits::query_limits,
             limits::get_alerts_muted,
             limits::set_alerts_muted,

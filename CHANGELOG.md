@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- show running agents in the menu bar and by project in the panel (#52)
+
+
+
 ## [0.4.0] - 2026-11-19
 
 ### Added

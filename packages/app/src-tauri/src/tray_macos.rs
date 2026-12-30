@@ -11,9 +11,18 @@ use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSScreen};
+use objc2::{define_class, msg_send, sel, AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSColor, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
+    NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScreen, NSTextAlignment,
+};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSString};
 use tauri::{AppHandle, Manager};
+
+/// Font size and line height of the two-line tray title (menu bar is ~22 pt).
+const TWO_LINE_FONT_PT: f64 = 9.0;
+const TWO_LINE_HEIGHT_PT: f64 = 10.0;
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
@@ -60,6 +69,58 @@ pub fn hide_overlay(tray: &tauri::tray::TrayIcon) {
             hide_overlay_in(&item, mtm);
         }
     });
+}
+
+/// Show a two-line title (`top` over `bottom`) in the status button.
+///
+/// `tray.set_title(top)` runs first so tray-icon sizes the status item and its
+/// internal state stays in sync; then the button's attributed title is replaced
+/// with a small two-line version. A later plain `set_title` calls
+/// `NSButton.setTitle`, which discards the attributed title and so resets the
+/// font back to the default one-line look.
+pub fn set_two_line_title(tray: &tauri::tray::TrayIcon, top: &str, bottom: &str) {
+    let _ = tray.set_title(Some(top));
+    let text = format!("{top}\n{bottom}");
+    let _ = tray.with_inner_tray_icon(move |inner| {
+        let (Some(item), Some(mtm)) = (inner.ns_status_item(), MainThreadMarker::new()) else {
+            return;
+        };
+        let Some(button) = item.button(mtm) else {
+            return;
+        };
+        let attributed = two_line_attributed_title(&text);
+        button.setAttributedTitle(&attributed);
+    });
+    hide_overlay(tray);
+}
+
+fn two_line_attributed_title(text: &str) -> Retained<NSAttributedString> {
+    let font = NSFont::monospacedDigitSystemFontOfSize_weight(TWO_LINE_FONT_PT, unsafe {
+        NSFontWeightRegular
+    });
+    let para = NSMutableParagraphStyle::new();
+    para.setAlignment(NSTextAlignment::Center);
+    para.setMinimumLineHeight(TWO_LINE_HEIGHT_PT);
+    para.setMaximumLineHeight(TWO_LINE_HEIGHT_PT);
+    let color = NSColor::labelColor();
+    let font_obj: &AnyObject = &font;
+    let para_obj: &AnyObject = &para;
+    let color_obj: &AnyObject = &color;
+    let keys = unsafe {
+        [
+            NSFontAttributeName,
+            NSParagraphStyleAttributeName,
+            NSForegroundColorAttributeName,
+        ]
+    };
+    let dict = NSDictionary::from_slices(&keys, &[font_obj, para_obj, color_obj]);
+    unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(text),
+            Some(&dict),
+        )
+    }
 }
 
 /// Take over the status button's click handling. Must run on the main thread.
